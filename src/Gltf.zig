@@ -363,10 +363,8 @@ fn parseGlb(self: *Gltf, glb_buffer: []align(4) const u8) !void {
 fn parseGltfJson(self: *Gltf, gltf_json: []const u8) !void {
     const alloc = self.arena.allocator();
 
-    var gltf_parsed = try json.parseFromSlice(json.Value, alloc, gltf_json, .{});
-    defer gltf_parsed.deinit();
-
-    const gltf: *json.Value = &gltf_parsed.value;
+    // Names and extras borrow the JSON tree for the lifetime of this glTF.
+    const gltf = try json.parseFromSliceLeaky(json.Value, alloc, gltf_json, .{});
 
     if (gltf.object.get("asset")) |json_value| {
         var asset = &self.data.asset;
@@ -1368,12 +1366,29 @@ fn fillParents(data: *Data, node: *Node, parent_index: Index) void {
     }
 }
 
+// glTF buffer views require four-byte alignment.
+fn readSample(path: []const u8, limit: usize) ![]align(4) u8 {
+    return std.Io.Dir.cwd().readFileAllocOptions(std.testing.io, path, std.testing.allocator, .limited(limit), .@"4", null);
+}
+
+test "node names and extras remain available after parsing" {
+    var gltf = Gltf.init(std.testing.allocator);
+    defer gltf.deinit();
+    const source =
+        \\{"asset":{"version":"2.0"},"nodes":[{"name":"Gun","extras":{"part":"elevation"}}]}
+    ;
+    try gltf.parseGltfJson(source);
+    const node = gltf.data.nodes[0];
+    try std.testing.expectEqualStrings("Gun", node.name.?);
+    try std.testing.expectEqualStrings("elevation", node.extras.?.get("part").?.string);
+}
+
 test "gltf.parseGlb" {
     const allocator = std.testing.allocator;
     const expectEqualSlices = std.testing.expectEqualSlices;
 
     // This is the '.glb' file.
-    const glb_buf = try std.fs.cwd().readFileAllocOptions(allocator, "test-samples/box_binary/Box.glb", 512_000, null, .@"4", null);
+    const glb_buf = try readSample("test-samples/box_binary/Box.glb", 512_000);
     defer allocator.free(glb_buf);
 
     var gltf = Gltf.init(allocator);
@@ -1415,14 +1430,7 @@ test "gltf.parseGlbTextured" {
     const expectEqualSlices = std.testing.expectEqualSlices;
 
     // This is the '.glb' file.
-    const glb_buf = try std.fs.cwd().readFileAllocOptions(
-        allocator,
-        "test-samples/box_binary_textured/BoxTextured.glb",
-        512_000,
-        null,
-        .@"4",
-        null
-    );
+    const glb_buf = try readSample("test-samples/box_binary_textured/BoxTextured.glb", 512_000);
     defer allocator.free(glb_buf);
 
     var gltf = Gltf.init(allocator);
@@ -1430,11 +1438,7 @@ test "gltf.parseGlbTextured" {
 
     try gltf.parseGlb(glb_buf);
 
-    const test_to_check = try std.fs.cwd().readFileAlloc(
-        allocator,
-        "test-samples/box_binary_textured/test.png",
-        512_000
-    );
+    const test_to_check = try readSample("test-samples/box_binary_textured/test.png", 512_000);
     defer allocator.free(test_to_check);
 
     const data = gltf.data.images[0].data.?;
@@ -1448,14 +1452,7 @@ test "gltf.parse" {
 
     // This is the '.gltf' file, a json specifying what information is in the
     // model and how to retrieve it inside binary file(s).
-    const buf = try std.fs.cwd().readFileAllocOptions(
-        allocator,
-        "test-samples/rigged_simple/RiggedSimple.gltf",
-        512_000,
-        null,
-        .@"4",
-        null
-    );
+    const buf = try readSample("test-samples/rigged_simple/RiggedSimple.gltf", 512_000);
     defer allocator.free(buf);
 
     var gltf = Gltf.init(allocator);
@@ -1488,14 +1485,7 @@ test "gltf.parse (cameras)" {
     const allocator = std.testing.allocator;
     const expectEqual = std.testing.expectEqual;
 
-    const buf = try std.fs.cwd().readFileAllocOptions(
-        allocator,
-        "test-samples/cameras/Cameras.gltf",
-        512_000,
-        null,
-        .@"4",
-        null
-    );
+    const buf = try readSample("test-samples/cameras/Cameras.gltf", 512_000);
     defer allocator.free(buf);
 
     var gltf = Gltf.init(allocator);
@@ -1527,26 +1517,11 @@ test "gltf.getDataFromBufferView" {
     const allocator = std.testing.allocator;
     const expectEqualSlices = std.testing.expectEqualSlices;
 
-    const buf = try std.fs.cwd().readFileAllocOptions(
-        allocator,
-        "test-samples/box/Box.gltf",
-        512_000,
-        null,
-        .@"4",
-        null
-    );
+    const buf = try readSample("test-samples/box/Box.gltf", 512_000);
     defer allocator.free(buf);
 
     // This is the '.bin' file containing all the gltf underneath data.
-    const binary = try std.fs.cwd().readFileAllocOptions(
-        allocator,
-        "test-samples/box/Box0.bin",
-        5_000_000,
-        null,
-        // From gltf spec, data from BufferView should be 4 bytes aligned.
-        .@"4",
-        null,
-    );
+    const binary = try readSample("test-samples/box/Box0.bin", 5_000_000);
     defer allocator.free(binary);
 
     var gltf = Gltf.init(allocator);
@@ -1586,14 +1561,7 @@ test "gltf.parse (lights)" {
     const expect = std.testing.expect;
     const expectEqual = std.testing.expectEqual;
 
-    const buf = try std.fs.cwd().readFileAllocOptions(
-        allocator,
-        "test-samples/khr_lights_punctual/Lights.gltf",
-        512_000,
-        null,
-        .@"4",
-        null
-    );
+    const buf = try readSample("test-samples/khr_lights_punctual/Lights.gltf", 512_000);
     defer allocator.free(buf);
 
     var gltf = Gltf.init(allocator);
